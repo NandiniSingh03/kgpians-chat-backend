@@ -4,90 +4,82 @@ const { Server } = require("socket.io");
 const cors = require("cors");
 
 const app = express();
-app.use(cors()); // Allows our frontend (port 3000) and backend (port 5000) to talk to each other safely
+app.use(cors());
 
 const server = http.createServer(app);
 
-// Initialize Socket.io connection pipeline
 const io = new Server(server, {
   cors: {
-    origin: "http://localhost:3000", 
+    origin: "*", // Allows production queries from Vercel deployments
     methods: ["GET", "POST"]
   }
 });
 
-//(Temporary storage for room chat histories)
-const channelArchiveStorage = {
+// Primary server database simulation registers
+const roomHistoryRegistry = {
   "1st Years": [],
   "2nd Years": [],
   "3rd Years": [],
   "4th Years": []
 };
 
-// --- CORE PIPELINE ROUTING ENGINE ---
-io.on("connection", function (socketObject) {
-  console.log(`🔌 New device connected to server socket ID: ${socketObject.id}`);
+io.on("connection", (socket) => {
+  console.log(`User connected: ${socket.id}`);
 
-  // 1. Handles a user entering or switching to a group channel
-  socketObject.on("joingrp", function (roomTitle) {
-    Array.from(socketObject.rooms).forEach(function (activeRoomNode) {
-      if (activeRoomNode !== socketObject.id) {
-        socketObject.leave(activeRoomNode);
-      }
+  // Handle joining room channels cleanly
+  socket.on("joingrp", (roomName) => {
+    // Leave any previous rooms to maintain air-tight message isolation
+    Array.from(socket.rooms).forEach((room) => {
+      if (room !== socket.id) socket.leave(room);
     });
-    
-    socketObject.join(roomTitle); 
-    console.log(`📂 Client [${socketObject.id}] switched to group: #${roomTitle}`);
 
-    if (!channelArchiveStorage[roomTitle]) {
-      channelArchiveStorage[roomTitle] = [];
+    socket.join(roomName);
+    
+    // Initialize history container array if it doesn't exist yet
+    if (!roomHistoryRegistry[roomName]) {
+      roomHistoryRegistry[roomName] = [];
     }
 
-    socketObject.emit("history", channelArchiveStorage[roomTitle]);
+    // Flush out historical data exclusively to the socket worker who just requested it
+    socket.emit("history", roomHistoryRegistry[roomName]);
   });
 
-  //Handles receiving and distributing text message envelopes
-  socketObject.on("sendmsg", function (envelopePayload) {
-    const targetPath = envelopePayload.grp; // Extracts which group channel this text belongs to
-    console.log(`✉️ Message received for group [#${targetPath}] from user: ${envelopePayload.sender}`);
-    
-    if (!channelArchiveStorage[targetPath]) {
-      channelArchiveStorage[targetPath] = [];
-    }
-    channelArchiveStorage[targetPath].push(envelopePayload);
-
-    // Broadcast the message instantly to everyone else who is currently sitting inside that exact room path
-    socketObject.to(targetPath).emit("receivemsg", envelopePayload);
-  });
-
-  //Handles synchronizing newly created channels across everyone's screen sidebars
-  socketObject.on("create_room", function (newRoomLabel) {
-    console.log(`📣 Custom channel created globally: ${newRoomLabel}`);
-    
-    if (!channelArchiveStorage[newRoomLabel]) {
-      channelArchiveStorage[newRoomLabel] = [];
+  // FIXES MESSAGE CROSSOVER: Broadcasts messages to ALL sockets joined inside that specific room container
+  socket.on("sendmsg", (envelope) => {
+    if (!roomHistoryRegistry[envelope.grp]) {
+      roomHistoryRegistry[envelope.grp] = [];
     }
     
-    socketObject.broadcast.emit("grpcreated", newRoomLabel);
+    // Append to server message logs cache pool
+    roomHistoryRegistry[envelope.grp].push(envelope);
+
+    // Send packet globally to everyone in the channel
+    io.to(envelope.grp).emit("receivemsg", envelope);
   });
 
-  //Handles removing channels globally
-  socketObject.on("delete_room", function (targetRoomLabel) {
-    console.log(`🗑️ Wiping memory logs and terminating room: ${targetRoomLabel}`);
-    
-    delete channelArchiveStorage[targetRoomLabel]; // Completely wipe out the chat array history for this room
-    
-   
-    socketObject.broadcast.emit("grpdeleted", targetRoomLabel);
+  // FIXES GLOBAL CHANNEL CREATION SYNC: Broadcasts fresh channels to all online users
+  socket.on("create_room", (freshRoom) => {
+    if (!roomHistoryRegistry[freshRoom]) {
+      roomHistoryRegistry[freshRoom] = [];
+      // Broadcast creation alert to everyone connected globally
+      socket.broadcast.emit("grpcreated", freshRoom);
+    }
   });
 
-  socketObject.on("disconnect", function () {
-    console.log(`❌ Connection dropped for handle ID: ${socketObject.id}`);
+  // Handle global channel erasure events
+  socket.on("delete_room", (purgedSpace) => {
+    if (roomHistoryRegistry[purgedSpace]) {
+      delete roomHistoryRegistry[purgedSpace];
+      socket.broadcast.emit("grpdeleted", purgedSpace);
+    }
+  });
+
+  socket.on("disconnect", () => {
+    console.log(`User disconnected: ${socket.id}`);
   });
 });
 
-
-const PORT = process.env.PORT || 5000;
-server.listen(PORT, function () {
-  console.log(` Real-time communication backend listening on gateway port ${PORT}`);
+const PORT = process.env.PORT || 10000;
+server.listen(PORT, () => {
+  console.log(`Real-time communication backend listening on gateway port ${PORT}`);
 });
